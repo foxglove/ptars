@@ -17,7 +17,7 @@ use chrono::Datelike;
 
 use prost_reflect::{EnumDescriptor, FieldDescriptor, Kind, MessageDescriptor};
 
-use crate::config::{EnumRepr, PtarsConfig};
+use crate::config::{EnumRepr, PtarsConfig, WellKnownTypes};
 
 // ---------------------------------------------------------------------------
 // Wire format decoding primitives
@@ -3299,6 +3299,10 @@ fn build_message_field_decoder(
     msg_desc: MessageDescriptor,
     config: &PtarsConfig,
 ) -> Option<FieldDecoder> {
+    match config.well_known_types {
+        WellKnownTypes::Converted => {}
+        WellKnownTypes::Messages => return Some(message_field_decoder(&msg_desc, config)),
+    }
     match msg_desc.full_name() {
         "google.protobuf.Timestamp" => Some(FieldDecoder::Timestamp {
             seconds: 0,
@@ -3376,14 +3380,15 @@ fn build_message_field_decoder(
             has_value: false,
             builder: BinaryBuilderInner::new(config.use_large_binary),
         }),
-        _ => {
-            let sub_decoder = MessageDecoder::new(&msg_desc, config);
-            Some(FieldDecoder::Message {
-                sub_decoder,
-                has_value: false,
-                is_valid: BooleanBuilder::new(),
-            })
-        }
+        _ => Some(message_field_decoder(&msg_desc, config)),
+    }
+}
+
+fn message_field_decoder(msg_desc: &MessageDescriptor, config: &PtarsConfig) -> FieldDecoder {
+    FieldDecoder::Message {
+        sub_decoder: MessageDecoder::new(msg_desc, config),
+        has_value: false,
+        is_valid: BooleanBuilder::new(),
     }
 }
 
@@ -3518,6 +3523,12 @@ fn build_repeated_message_decoder(
     ln: Arc<str>,
     lnb: bool,
 ) -> Option<FieldDecoder> {
+    match config.well_known_types {
+        WellKnownTypes::Converted => {}
+        WellKnownTypes::Messages => {
+            return Some(repeated_message_decoder(msg_desc, config, offsets, ln, lnb));
+        }
+    }
     match msg_desc.full_name() {
         "google.protobuf.Timestamp" => Some(FieldDecoder::RepeatedTimestamp {
             values_builder: PrimitiveBuilder::new(),
@@ -3601,15 +3612,22 @@ fn build_repeated_message_decoder(
             list_name: ln,
             list_nullable: lnb,
         }),
-        _ => {
-            let sub_decoder = MessageDecoder::new(msg_desc, config);
-            Some(FieldDecoder::RepeatedMessage {
-                sub_decoder,
-                offsets,
-                list_name: ln,
-                list_nullable: lnb,
-            })
-        }
+        _ => Some(repeated_message_decoder(msg_desc, config, offsets, ln, lnb)),
+    }
+}
+
+fn repeated_message_decoder(
+    msg_desc: &MessageDescriptor,
+    config: &PtarsConfig,
+    offsets: ListOffsets,
+    ln: Arc<str>,
+    lnb: bool,
+) -> FieldDecoder {
+    FieldDecoder::RepeatedMessage {
+        sub_decoder: MessageDecoder::new(msg_desc, config),
+        offsets,
+        list_name: ln,
+        list_nullable: lnb,
     }
 }
 
