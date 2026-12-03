@@ -3021,6 +3021,144 @@ mod tests {
         }
     }
 
+    /// A message with a singular, a repeated and a map-valued `google.type.Date`.
+    fn create_dates_message() -> (MessageDescriptor, MessageDescriptor) {
+        let mut pool = create_date_pool();
+        let date_field = |name: &str, number: i32, label: Label| FieldDescriptorProto {
+            name: Some(name.to_string()),
+            number: Some(number),
+            label: Some(label.into()),
+            r#type: Some(Type::Message.into()),
+            type_name: Some(".google.type.Date".to_string()),
+            ..Default::default()
+        };
+        pool.add_file_descriptor_proto(prost_reflect::prost_types::FileDescriptorProto {
+            name: Some("test.proto".to_string()),
+            package: Some("test".to_string()),
+            syntax: Some("proto3".to_string()),
+            dependency: vec!["google/type/date.proto".to_string()],
+            message_type: vec![DescriptorProto {
+                name: Some("Dates".to_string()),
+                field: vec![
+                    date_field("single", 1, Label::Optional),
+                    date_field("repeated", 2, Label::Repeated),
+                    FieldDescriptorProto {
+                        name: Some("by_key".to_string()),
+                        number: Some(3),
+                        label: Some(Label::Repeated.into()),
+                        r#type: Some(Type::Message.into()),
+                        type_name: Some(".test.Dates.ByKeyEntry".to_string()),
+                        ..Default::default()
+                    },
+                ],
+                nested_type: vec![DescriptorProto {
+                    name: Some("ByKeyEntry".to_string()),
+                    field: vec![
+                        FieldDescriptorProto {
+                            name: Some("key".to_string()),
+                            number: Some(1),
+                            label: Some(Label::Optional.into()),
+                            r#type: Some(Type::String.into()),
+                            ..Default::default()
+                        },
+                        date_field("value", 2, Label::Optional),
+                    ],
+                    options: Some(prost_reflect::prost_types::MessageOptions {
+                        map_entry: Some(true),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        (
+            pool.get_message_by_name("test.Dates").unwrap(),
+            pool.get_message_by_name("google.type.Date").unwrap(),
+        )
+    }
+
+    fn date(descriptor: &MessageDescriptor, year: i32, month: i32, day: i32) -> Value {
+        let mut date = DynamicMessage::new(descriptor.clone());
+        date.set_field_by_name("year", Value::I32(year));
+        date.set_field_by_name("month", Value::I32(month));
+        date.set_field_by_name("day", Value::I32(day));
+        Value::Message(date)
+    }
+
+    fn decode_dates(
+        descriptor: &MessageDescriptor,
+        msg: &DynamicMessage,
+    ) -> Result<arrow::record_batch::RecordBatch, prost::DecodeError> {
+        use prost::Message;
+        let array = BinaryArray::from_vec(vec![msg.encode_to_vec().as_slice()]);
+        binary_array_to_record_batch_direct(&array, descriptor, &PtarsConfig::default())
+    }
+
+    #[test]
+    fn test_partial_or_invalid_date_is_decode_error() {
+        let (descriptor, date_descriptor) = create_dates_message();
+        for (year, month, day) in [(2024, 0, 0), (2024, 2, 30)] {
+            let value = date(&date_descriptor, year, month, day);
+            let map = std::collections::HashMap::from([(
+                prost_reflect::MapKey::String("k".to_string()),
+                value.clone(),
+            )]);
+            for (field, value) in [
+                ("single", value.clone()),
+                ("repeated", Value::List(vec![value.clone()])),
+                ("by_key", Value::Map(map)),
+            ] {
+                let mut msg = DynamicMessage::new(descriptor.clone());
+                msg.set_field_by_name(field, value);
+                let err = decode_dates(&descriptor, &msg).unwrap_err();
+                assert!(
+                    err.to_string().contains(&format!(
+                        "invalid google.type.Date: year {year}, month {month}, day {day}"
+                    )),
+                    "{field}: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_valid_date_decodes_to_days_since_epoch() {
+        let (descriptor, date_descriptor) = create_dates_message();
+        let mut msg = DynamicMessage::new(descriptor.clone());
+        msg.set_field_by_name("single", date(&date_descriptor, 2024, 12, 25));
+        msg.set_field_by_name(
+            "repeated",
+            Value::List(vec![
+                date(&date_descriptor, 2024, 12, 25),
+                date(&date_descriptor, 0, 0, 0),
+            ]),
+        );
+        let batch = decode_dates(&descriptor, &msg).unwrap();
+
+        let single = batch
+            .column_by_name("single")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<arrow::array::Date32Array>()
+            .unwrap();
+        assert_eq!(single.value(0), 20082);
+        let repeated = batch
+            .column_by_name("repeated")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<arrow::array::ListArray>()
+            .unwrap()
+            .value(0);
+        let repeated = repeated
+            .as_any()
+            .downcast_ref::<arrow::array::Date32Array>()
+            .unwrap();
+        assert_eq!(repeated.values(), &[20082, 0]);
+    }
+
     #[test]
     fn test_map_with_double_value_roundtrip() {
         use std::collections::HashMap;
