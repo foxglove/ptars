@@ -13,6 +13,21 @@ pub enum EnumRepr {
     Binary,
 }
 
+/// How to convert protobuf's well-known types: `google.protobuf.Timestamp` and `Duration`, the
+/// `google.protobuf` wrappers (`DoubleValue` through `BytesValue`), and `google.type.Date` and
+/// `TimeOfDay`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WellKnownTypes {
+    /// Convert to Arrow `Timestamp`, `Duration`, `Date32` and `Time64`, and the wrappers to their
+    /// nullable value. This is the default. Timestamps and durations saturate outside the unit's
+    /// range, and values that aren't normalized collapse into one.
+    #[default]
+    Converted,
+    /// Decode them as the messages they are on the wire, like any other message, so values are
+    /// kept exactly.
+    Messages,
+}
+
 /// Configuration for protobuf to Arrow conversions.
 ///
 /// This struct allows customizing how protobuf types are mapped to Arrow types,
@@ -63,6 +78,9 @@ pub struct PtarsConfig {
     /// When String, use_large_string controls Utf8 vs LargeUtf8.
     /// When Binary, use_large_binary controls Binary vs LargeBinary.
     pub enum_repr: EnumRepr,
+
+    /// How to convert protobuf's well-known types. Default: Converted
+    pub well_known_types: WellKnownTypes,
 }
 
 impl Default for PtarsConfig {
@@ -82,6 +100,7 @@ impl Default for PtarsConfig {
             use_large_binary: false,
             use_large_list: false,
             enum_repr: EnumRepr::default(),
+            well_known_types: WellKnownTypes::default(),
         }
     }
 }
@@ -175,6 +194,12 @@ impl PtarsConfig {
         self.enum_repr = repr;
         self
     }
+
+    /// Set how protobuf's well-known types are converted.
+    pub fn with_well_known_types(mut self, well_known_types: WellKnownTypes) -> Self {
+        self.well_known_types = well_known_types;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +223,7 @@ mod tests {
         assert!(!config.use_large_binary);
         assert!(!config.use_large_list);
         assert_eq!(config.enum_repr, EnumRepr::Int32);
+        assert_eq!(config.well_known_types, WellKnownTypes::Converted);
     }
 
     #[test]
