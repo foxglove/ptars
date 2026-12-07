@@ -5775,4 +5775,295 @@ mod tests {
             decode(&oneof_test, &without)
         );
     }
+
+    // ==================== Well-Known Types as Messages ====================
+
+    /// A well-known type: package, name, field name in `test.WellKnown`, and fields.
+    type WellKnownType = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static [(&'static str, Type)],
+    );
+
+    /// The well-known types that ptars converts.
+    const WELL_KNOWN_TYPES: &[WellKnownType] = &[
+        (
+            "google.protobuf",
+            "Timestamp",
+            "timestamp",
+            &[("seconds", Type::Int64), ("nanos", Type::Int32)],
+        ),
+        (
+            "google.protobuf",
+            "Duration",
+            "duration",
+            &[("seconds", Type::Int64), ("nanos", Type::Int32)],
+        ),
+        (
+            "google.protobuf",
+            "DoubleValue",
+            "double_value",
+            &[("value", Type::Double)],
+        ),
+        (
+            "google.protobuf",
+            "FloatValue",
+            "float_value",
+            &[("value", Type::Float)],
+        ),
+        (
+            "google.protobuf",
+            "Int64Value",
+            "int64_value",
+            &[("value", Type::Int64)],
+        ),
+        (
+            "google.protobuf",
+            "UInt64Value",
+            "uint64_value",
+            &[("value", Type::Uint64)],
+        ),
+        (
+            "google.protobuf",
+            "Int32Value",
+            "int32_value",
+            &[("value", Type::Int32)],
+        ),
+        (
+            "google.protobuf",
+            "UInt32Value",
+            "uint32_value",
+            &[("value", Type::Uint32)],
+        ),
+        (
+            "google.protobuf",
+            "BoolValue",
+            "bool_value",
+            &[("value", Type::Bool)],
+        ),
+        (
+            "google.protobuf",
+            "StringValue",
+            "string_value",
+            &[("value", Type::String)],
+        ),
+        (
+            "google.protobuf",
+            "BytesValue",
+            "bytes_value",
+            &[("value", Type::Bytes)],
+        ),
+        (
+            "google.type",
+            "Date",
+            "date",
+            &[
+                ("year", Type::Int32),
+                ("month", Type::Int32),
+                ("day", Type::Int32),
+            ],
+        ),
+        (
+            "google.type",
+            "TimeOfDay",
+            "time_of_day",
+            &[
+                ("hours", Type::Int32),
+                ("minutes", Type::Int32),
+                ("seconds", Type::Int32),
+                ("nanos", Type::Int32),
+            ],
+        ),
+    ];
+
+    /// A pool with every type in `WELL_KNOWN_TYPES`, and `test.WellKnown`, which holds each one
+    /// singular (`<name>`), repeated (`<name>_list`) and as a map value (`<name>_map`).
+    fn create_well_known_pool() -> DescriptorPool {
+        use prost_reflect::prost_types::MessageOptions;
+
+        let field = |name: &str, number: i32, label: Label, r#type: Type, type_name: &str| {
+            FieldDescriptorProto {
+                name: Some(name.to_string()),
+                number: Some(number),
+                label: Some(label.into()),
+                r#type: Some(r#type.into()),
+                type_name: (!type_name.is_empty()).then(|| type_name.to_string()),
+                ..Default::default()
+            }
+        };
+        let mut pool = DescriptorPool::new();
+        for package in ["google.protobuf", "google.type"] {
+            pool.add_file_descriptor_proto(FileDescriptorProto {
+                name: Some(format!("{}/well_known.proto", package.replace('.', "/"))),
+                package: Some(package.to_string()),
+                syntax: Some("proto3".to_string()),
+                message_type: WELL_KNOWN_TYPES
+                    .iter()
+                    .filter(|(p, ..)| *p == package)
+                    .map(|(_, name, _, fields)| DescriptorProto {
+                        name: Some(name.to_string()),
+                        field: fields
+                            .iter()
+                            .zip(1..)
+                            .map(|((n, t), number)| field(n, number, Label::Optional, *t, ""))
+                            .collect(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+
+        let mut fields = Vec::new();
+        let mut map_entries = Vec::new();
+        for ((package, name, base, _), number) in WELL_KNOWN_TYPES.iter().zip((1..).step_by(3)) {
+            let type_name = format!(".{package}.{name}");
+            let entry = format!("{name}MapEntry");
+            let (optional, repeated, message) = (Label::Optional, Label::Repeated, Type::Message);
+            fields.push(field(base, number, optional, message, &type_name));
+            let list = format!("{base}_list");
+            fields.push(field(&list, number + 1, repeated, message, &type_name));
+            let map = format!("{base}_map");
+            let entry_name = format!(".test.WellKnown.{entry}");
+            fields.push(field(&map, number + 2, repeated, message, &entry_name));
+            map_entries.push(DescriptorProto {
+                name: Some(entry),
+                field: vec![
+                    field("key", 1, optional, Type::Int32, ""),
+                    field("value", 2, optional, message, &type_name),
+                ],
+                options: Some(MessageOptions {
+                    map_entry: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+        }
+        pool.add_file_descriptor_proto(FileDescriptorProto {
+            name: Some("test.proto".to_string()),
+            package: Some("test".to_string()),
+            syntax: Some("proto3".to_string()),
+            dependency: vec![
+                "google/protobuf/well_known.proto".to_string(),
+                "google/type/well_known.proto".to_string(),
+            ],
+            message_type: vec![DescriptorProto {
+                name: Some("WellKnown".to_string()),
+                field: fields,
+                nested_type: map_entries,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        pool
+    }
+
+    /// Values for each well-known type, including ones the conversions lose or reject.
+    fn well_known_samples(name: &str) -> Vec<Vec<(&'static str, Value)>> {
+        match name {
+            // Before year 1, with nanos not normalized.
+            "Timestamp" => vec![
+                vec![
+                    ("seconds", Value::I64(-62_135_596_801)),
+                    ("nanos", Value::I32(2_000_000_000)),
+                ],
+                vec![],
+            ],
+            // Negative, and with seconds and nanos of opposite signs.
+            "Duration" => vec![
+                vec![
+                    ("seconds", Value::I64(-5)),
+                    ("nanos", Value::I32(-500_000_000)),
+                ],
+                vec![("seconds", Value::I64(1)), ("nanos", Value::I32(-1))],
+            ],
+            "DoubleValue" => vec![vec![("value", Value::F64(1.5))], vec![]],
+            "FloatValue" => vec![vec![("value", Value::F32(2.5))], vec![]],
+            "Int64Value" => vec![vec![("value", Value::I64(-1))], vec![]],
+            "UInt64Value" => vec![vec![("value", Value::U64(u64::MAX))], vec![]],
+            "Int32Value" => vec![vec![("value", Value::I32(-1))], vec![]],
+            "UInt32Value" => vec![vec![("value", Value::U32(u32::MAX))], vec![]],
+            "BoolValue" => vec![vec![("value", Value::Bool(true))], vec![]],
+            "StringValue" => vec![vec![("value", Value::String("a".to_string()))], vec![]],
+            "BytesValue" => vec![vec![("value", Value::Bytes(b"a".to_vec().into()))], vec![]],
+            // A year alone, and all zeros, which mean no date.
+            "Date" => vec![vec![("year", Value::I32(2024))], vec![]],
+            // Past the end of the day, and a leap second.
+            "TimeOfDay" => vec![
+                vec![("hours", Value::I32(24))],
+                vec![("hours", Value::I32(23)), ("seconds", Value::I32(60))],
+            ],
+            _ => panic!("no samples for {name}"),
+        }
+    }
+
+    /// With `WellKnownTypes::Messages`, every well-known type decodes as the message it is, in
+    /// every position, and encodes back exactly.
+    #[test]
+    fn test_well_known_types_as_messages_roundtrip() {
+        use crate::config::WellKnownTypes;
+        use arrow_schema::DataType;
+        use prost_reflect::MapKey;
+
+        let pool = create_well_known_pool();
+        let descriptor = pool.get_message_by_name("test.WellKnown").unwrap();
+        let mut set = DynamicMessage::new(descriptor.clone());
+        for (package, name, base, _) in WELL_KNOWN_TYPES {
+            let type_descriptor = pool
+                .get_message_by_name(&format!("{package}.{name}"))
+                .unwrap();
+            let samples: Vec<Value> = well_known_samples(name)
+                .into_iter()
+                .map(|fields| {
+                    let mut message = DynamicMessage::new(type_descriptor.clone());
+                    for (field, value) in fields {
+                        message.set_field_by_name(field, value);
+                    }
+                    Value::Message(message)
+                })
+                .collect();
+            set.set_field_by_name(base, samples[0].clone());
+            set.set_field_by_name(&format!("{base}_list"), Value::List(samples.clone()));
+            let map = (0..).map(MapKey::I32).zip(samples).collect();
+            set.set_field_by_name(&format!("{base}_map"), Value::Map(map));
+        }
+        let messages = vec![set, DynamicMessage::new(descriptor.clone())];
+
+        let config = PtarsConfig::default().with_well_known_types(WellKnownTypes::Messages);
+        let batch = messages_to_record_batch_with_config(&messages, &descriptor, &config);
+
+        let schema = batch.schema();
+        let data_type = |name: &str| schema.field_with_name(name).unwrap().data_type().clone();
+        for (_, name, base, fields) in WELL_KNOWN_TYPES {
+            let field_names = |data_type: &DataType| -> Vec<String> {
+                match data_type {
+                    DataType::Struct(fields) => fields.iter().map(|f| f.name().clone()).collect(),
+                    other => panic!("{name} is {other}, not a struct"),
+                }
+            };
+            let expected: Vec<String> = fields.iter().map(|(n, _)| n.to_string()).collect();
+            assert_eq!(field_names(&data_type(base)), expected);
+            let DataType::List(item) = data_type(&format!("{base}_list")) else {
+                panic!("{base}_list is not a list");
+            };
+            assert_eq!(field_names(item.data_type()), expected);
+            let DataType::Map(entry, _) = data_type(&format!("{base}_map")) else {
+                panic!("{base}_map is not a map");
+            };
+            let DataType::Struct(entry_fields) = entry.data_type() else {
+                panic!("{base}_map entries are not structs");
+            };
+            assert_eq!(field_names(entry_fields[1].data_type()), expected);
+            assert!(batch.column_by_name(base).unwrap().is_null(1), "{base}");
+        }
+
+        let encoded = BinaryArray::from(record_batch_to_array(&batch, &descriptor));
+        assert_eq!(
+            binary_array_to_messages(&encoded, &descriptor).unwrap(),
+            messages
+        );
+    }
 }
