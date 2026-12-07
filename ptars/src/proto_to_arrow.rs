@@ -125,6 +125,21 @@ fn convert_seconds_nanos_to_unit(seconds: i64, nanos: i32, unit: TimeUnit) -> i6
 
 static CE_OFFSET: i32 = 719163;
 
+/// Converts a `google.type.Date` to days since the Unix epoch. An all-zero date converts to the
+/// epoch. Partial dates, such as a year alone, and invalid dates are decode errors.
+fn date_to_days(year: i32, month: i32, day: i32) -> Result<i32, prost::DecodeError> {
+    if year == 0 && month == 0 && day == 0 {
+        return Ok(0);
+    }
+    chrono::NaiveDate::from_ymd_opt(year, month as u32, day as u32)
+        .map(|date| date.num_days_from_ce() - CE_OFFSET)
+        .ok_or_else(|| {
+            decode_error(&format!(
+                "invalid google.type.Date: year {year}, month {month}, day {day}"
+            ))
+        })
+}
+
 fn enum_name(enum_descriptor: &EnumDescriptor, number: i32) -> String {
     match enum_descriptor.get_value(number) {
         Some(v) => v.name().to_string(),
@@ -404,9 +419,7 @@ enum FieldDecoder {
         unit: TimeUnit,
     },
     Date {
-        year: i32,
-        month: i32,
-        day: i32,
+        days: i32,
         has_value: bool,
         builder: PrimitiveBuilder<Date32Type>,
     },
@@ -1184,20 +1197,14 @@ impl FieldDecoder {
                 Ok(total)
             }
             Self::Date {
-                year,
-                month,
-                day,
-                has_value,
-                ..
+                days, has_value, ..
             } => {
                 if wire_type != 2 {
                     return skip_field(wire_type, buf);
                 }
                 let (data, total) = read_length_delimited(buf)?;
                 let vals = decode_wkt_submessage(data, 3)?;
-                *year = vals[0] as i32;
-                *month = vals[1] as i32;
-                *day = vals[2] as i32;
+                *days = date_to_days(vals[0] as i32, vals[1] as i32, vals[2] as i32)?;
                 *has_value = true;
                 Ok(total)
             }
@@ -1531,17 +1538,11 @@ impl FieldDecoder {
                 }
                 let (data, total) = read_length_delimited(buf)?;
                 let vals = decode_wkt_submessage(data, 3)?;
-                let (y, m, d) = (vals[0] as i32, vals[1] as i32, vals[2] as i32);
-                if y == 0 && m == 0 && d == 0 {
-                    values_builder.append_value(0);
-                } else {
-                    values_builder.append_value(
-                        chrono::NaiveDate::from_ymd_opt(y, m as u32, d as u32)
-                            .unwrap()
-                            .num_days_from_ce()
-                            - CE_OFFSET,
-                    );
-                }
+                values_builder.append_value(date_to_days(
+                    vals[0] as i32,
+                    vals[1] as i32,
+                    vals[2] as i32,
+                )?);
                 Ok(total)
             }
             Self::RepeatedTimeOfDay {
@@ -1875,30 +1876,17 @@ impl FieldDecoder {
                 *nanos = 0;
             }
             Self::Date {
-                year,
-                month,
-                day,
+                days,
                 has_value,
                 builder,
             } => {
                 if *has_value {
-                    if *year == 0 && *month == 0 && *day == 0 {
-                        builder.append_value(0);
-                    } else {
-                        builder.append_value(
-                            chrono::NaiveDate::from_ymd_opt(*year, *month as u32, *day as u32)
-                                .unwrap()
-                                .num_days_from_ce()
-                                - CE_OFFSET,
-                        );
-                    }
+                    builder.append_value(*days);
                 } else {
                     builder.append_null();
                 }
                 *has_value = false;
-                *year = 0;
-                *month = 0;
-                *day = 0;
+                *days = 0;
             }
             Self::TimeOfDay {
                 hours,
@@ -3316,9 +3304,7 @@ fn build_message_field_decoder(
             unit: config.duration_unit,
         }),
         "google.type.Date" => Some(FieldDecoder::Date {
-            year: 0,
-            month: 0,
-            day: 0,
+            days: 0,
             has_value: false,
             builder: PrimitiveBuilder::new(),
         }),
