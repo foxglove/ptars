@@ -19,7 +19,7 @@ use chrono::Datelike;
 
 use prost_reflect::{EnumDescriptor, FieldDescriptor, Kind, MessageDescriptor};
 
-use crate::config::{ConfluentWirePolicy, EnumRepr, PtarsConfig};
+use crate::config::{ConfluentWirePolicy, EnumRepr, PtarsConfig, WellKnownTypes};
 
 // ---------------------------------------------------------------------------
 // Wire format decoding primitives
@@ -2831,6 +2831,12 @@ fn build_message_field_decoder(
     config: &PtarsConfig,
     ancestors: &mut Vec<String>,
 ) -> Option<FieldDecoder> {
+    match config.well_known_types {
+        WellKnownTypes::Converted => {}
+        WellKnownTypes::Messages => {
+            return Some(message_field_decoder(&msg_desc, config, ancestors));
+        }
+    }
     match msg_desc.full_name() {
         "google.protobuf.Timestamp" => Some(FieldDecoder::Timestamp {
             seconds: 0,
@@ -2908,24 +2914,29 @@ fn build_message_field_decoder(
             has_value: false,
             builder: BinaryBuilderInner::new(config.use_large_binary),
         }),
-        _ => {
-            // Recursion guard: a message type already being built higher in the chain
-            // decodes as its raw bytes (see MessageDecoder::new_inner).
-            if ancestors.iter().any(|a| a == msg_desc.full_name()) {
-                return Some(FieldDecoder::Bytes {
-                    value: Vec::new(),
-                    has_value: false,
-                    has_presence: true,
-                    builder: BinaryBuilderInner::new(config.use_large_binary),
-                });
-            }
-            let sub_decoder = MessageDecoder::new_inner(&msg_desc, config, ancestors);
-            Some(FieldDecoder::Message {
-                sub_decoder,
-                has_value: false,
-                is_valid: BooleanBuilder::new(),
-            })
-        }
+        _ => Some(message_field_decoder(&msg_desc, config, ancestors)),
+    }
+}
+
+fn message_field_decoder(
+    msg_desc: &MessageDescriptor,
+    config: &PtarsConfig,
+    ancestors: &mut Vec<String>,
+) -> FieldDecoder {
+    // Recursion guard: a message type already being built higher in the chain
+    // decodes as its raw bytes (see MessageDecoder::new_inner).
+    if ancestors.iter().any(|a| a == msg_desc.full_name()) {
+        return FieldDecoder::Bytes {
+            value: Vec::new(),
+            has_value: false,
+            has_presence: true,
+            builder: BinaryBuilderInner::new(config.use_large_binary),
+        };
+    }
+    FieldDecoder::Message {
+        sub_decoder: MessageDecoder::new_inner(msg_desc, config, ancestors),
+        has_value: false,
+        is_valid: BooleanBuilder::new(),
     }
 }
 
@@ -3026,6 +3037,9 @@ fn build_repeated_message_decoder(
     ancestors: &mut Vec<String>,
 ) -> Option<FieldDecoder> {
     let inner = match msg_desc.full_name() {
+        _ if config.well_known_types == WellKnownTypes::Messages => {
+            repeated_message_inner(msg_desc, config, ancestors)
+        }
         "google.protobuf.Timestamp" => RepeatedInner::Timestamp {
             values_builder: PrimitiveBuilder::new(),
             unit: config.timestamp_unit.into(),
@@ -3069,18 +3083,7 @@ fn build_repeated_message_decoder(
         "google.protobuf.BytesValue" => RepeatedInner::WrapperBytes {
             values_builder: BinaryBuilderInner::new(config.use_large_binary),
         },
-        _ => {
-            // Recursion guard (see MessageDecoder::new_inner): a recursive `repeated Foo`
-            // becomes a list of the elements' raw bytes.
-            if ancestors.iter().any(|a| a == msg_desc.full_name()) {
-                RepeatedInner::Bytes {
-                    values_builder: BinaryBuilderInner::new(config.use_large_binary),
-                }
-            } else {
-                let sub_decoder = MessageDecoder::new_inner(msg_desc, config, ancestors);
-                RepeatedInner::Message { sub_decoder }
-            }
-        }
+        _ => repeated_message_inner(msg_desc, config, ancestors),
     };
 
     Some(FieldDecoder::Repeated {
@@ -3089,6 +3092,23 @@ fn build_repeated_message_decoder(
         list_name: ln,
         list_nullable: lnb,
     })
+}
+
+fn repeated_message_inner(
+    msg_desc: &MessageDescriptor,
+    config: &PtarsConfig,
+    ancestors: &mut Vec<String>,
+) -> RepeatedInner {
+    // Recursion guard (see MessageDecoder::new_inner): a recursive `repeated Foo`
+    // becomes a list of the elements' raw bytes.
+    if ancestors.iter().any(|a| a == msg_desc.full_name()) {
+        RepeatedInner::Bytes {
+            values_builder: BinaryBuilderInner::new(config.use_large_binary),
+        }
+    } else {
+        let sub_decoder = MessageDecoder::new_inner(msg_desc, config, ancestors);
+        RepeatedInner::Message { sub_decoder }
+    }
 }
 
 fn build_map_decoder(

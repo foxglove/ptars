@@ -54,6 +54,21 @@ pub enum ConfluentWirePolicy {
     Protobuf,
 }
 
+/// How to convert protobuf's well-known types: `google.protobuf.Timestamp` and `Duration`, the
+/// `google.protobuf` wrappers (`DoubleValue` through `BytesValue`), and `google.type.Date` and
+/// `TimeOfDay`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WellKnownTypes {
+    /// Convert to Arrow `Timestamp`, `Duration`, `Date32` and `Time64`, and the wrappers to their
+    /// nullable value. This is the default. Timestamps and durations saturate outside the unit's
+    /// range, and values that aren't normalized collapse into one.
+    #[default]
+    Converted,
+    /// Decode them as the messages they are on the wire, like any other message, so values are
+    /// kept exactly.
+    Messages,
+}
+
 /// Configuration for protobuf to Arrow conversions.
 ///
 /// This struct allows customizing how protobuf types are mapped to Arrow types,
@@ -107,6 +122,9 @@ pub struct PtarsConfig {
 
     /// Policy for stripping Confluent Schema Registry wire format prefix. Default: Raw
     pub confluent_wire_policy: ConfluentWirePolicy,
+
+    /// How to convert protobuf's well-known types. Default: Converted
+    pub well_known_types: WellKnownTypes,
 }
 
 impl Default for PtarsConfig {
@@ -127,6 +145,7 @@ impl Default for PtarsConfig {
             use_large_list: false,
             enum_repr: EnumRepr::default(),
             confluent_wire_policy: ConfluentWirePolicy::default(),
+            well_known_types: WellKnownTypes::default(),
         }
     }
 }
@@ -226,6 +245,12 @@ impl PtarsConfig {
         self.confluent_wire_policy = policy;
         self
     }
+
+    /// Set how protobuf's well-known types are converted.
+    pub fn with_well_known_types(mut self, well_known_types: WellKnownTypes) -> Self {
+        self.well_known_types = well_known_types;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -250,6 +275,7 @@ mod tests {
         assert!(!config.use_large_list);
         assert_eq!(config.enum_repr, EnumRepr::Int32);
         assert_eq!(config.confluent_wire_policy, ConfluentWirePolicy::Raw);
+        assert_eq!(config.well_known_types, WellKnownTypes::Converted);
     }
 
     #[test]

@@ -2175,12 +2175,24 @@ fn build_enum_encoder<'a>(
 }
 
 /// Build encoder for a singular message field (regular or well-known).
+///
+/// A struct encodes field by field, including a well-known type that was decoded as a message
+/// (see [`WellKnownTypes`](crate::WellKnownTypes)).
 fn build_message_encoder<'a>(
     tag: u32,
     array: &'a dyn Array,
     msg_desc: &MessageDescriptor,
 ) -> Option<FieldEncoder<'a>> {
     match msg_desc.full_name() {
+        _ if is_struct(array) => {
+            let struct_arr = array.as_any().downcast_ref::<StructArray>()?;
+            let sub_encoder = MessageEncoder::from_struct_array(msg_desc, struct_arr);
+            Some(FieldEncoder::Message {
+                tag,
+                struct_arr,
+                sub_encoder,
+            })
+        }
         "google.protobuf.Timestamp" => build_timestamp_encoder(tag, array),
         "google.protobuf.Duration" => build_duration_encoder(tag, array),
         "google.type.Date" => {
@@ -2229,16 +2241,12 @@ fn build_message_encoder<'a>(
             let col = make_binary_col_ref(array)?;
             Some(FieldEncoder::WrapperBytes { tag, col })
         }
-        _ => {
-            let struct_arr = array.as_any().downcast_ref::<StructArray>()?;
-            let sub_encoder = MessageEncoder::from_struct_array(msg_desc, struct_arr);
-            Some(FieldEncoder::Message {
-                tag,
-                struct_arr,
-                sub_encoder,
-            })
-        }
+        _ => None,
     }
+}
+
+fn is_struct(array: &dyn Array) -> bool {
+    matches!(array.data_type(), DataType::Struct(_))
 }
 
 fn build_timestamp_encoder(tag: u32, array: &dyn Array) -> Option<FieldEncoder<'_>> {
@@ -2508,6 +2516,15 @@ fn build_repeated_message_encoder<'a>(
     msg_desc: &MessageDescriptor,
 ) -> Option<FieldEncoder<'a>> {
     match msg_desc.full_name() {
+        _ if is_struct(values) => {
+            let struct_arr = values.as_any().downcast_ref::<StructArray>()?;
+            let sub_encoder = MessageEncoder::from_struct_array(msg_desc, struct_arr);
+            Some(FieldEncoder::RepeatedMessage {
+                tag,
+                list,
+                sub_encoder,
+            })
+        }
         "google.protobuf.Timestamp" => {
             let unit = match values.data_type() {
                 DataType::Timestamp(u, _) => *u,
@@ -2621,15 +2638,7 @@ fn build_repeated_message_encoder<'a>(
             let col = make_binary_col_ref(values)?;
             Some(FieldEncoder::RepeatedWrapperBytes { tag, list, col })
         }
-        _ => {
-            let struct_arr = values.as_any().downcast_ref::<StructArray>()?;
-            let sub_encoder = MessageEncoder::from_struct_array(msg_desc, struct_arr);
-            Some(FieldEncoder::RepeatedMessage {
-                tag,
-                list,
-                sub_encoder,
-            })
-        }
+        _ => None,
     }
 }
 
@@ -2731,6 +2740,11 @@ fn build_map_value_message_encoder<'a>(
     msg_desc: &MessageDescriptor,
 ) -> Option<MapValueEncoder<'a>> {
     match msg_desc.full_name() {
+        _ if is_struct(array) => {
+            let struct_arr = array.as_any().downcast_ref::<StructArray>()?;
+            let sub_encoder = MessageEncoder::from_struct_array(msg_desc, struct_arr);
+            Some(MapValueEncoder::Message(struct_arr, sub_encoder))
+        }
         "google.protobuf.Timestamp" => {
             let unit = match array.data_type() {
                 DataType::Timestamp(u, _) => *u,
@@ -2803,11 +2817,7 @@ fn build_map_value_message_encoder<'a>(
         "google.protobuf.BytesValue" => {
             Some(MapValueEncoder::WrapperBytes(make_binary_col_ref(array)?))
         }
-        _ => {
-            let struct_arr = array.as_any().downcast_ref::<StructArray>()?;
-            let sub_encoder = MessageEncoder::from_struct_array(msg_desc, struct_arr);
-            Some(MapValueEncoder::Message(struct_arr, sub_encoder))
-        }
+        _ => None,
     }
 }
 
