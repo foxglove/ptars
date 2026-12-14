@@ -403,6 +403,104 @@ mod tests {
     }
 
     #[test]
+    fn test_map_fixed_width_key_conversion() {
+        use prost_reflect::MapKey;
+        use std::collections::HashMap;
+
+        let cases = [
+            (Type::Fixed32, MapKey::U32(1), MapKey::U32(2)),
+            (Type::Fixed64, MapKey::U64(1), MapKey::U64(2)),
+            (Type::Sfixed32, MapKey::I32(-1), MapKey::I32(2)),
+            (Type::Sfixed64, MapKey::I64(-1), MapKey::I64(2)),
+        ];
+        for (key_type, first_key, second_key) in cases {
+            let file_descriptor = FileDescriptorProto {
+                name: Some("test.proto".to_string()),
+                package: Some("test".to_string()),
+                syntax: Some("proto3".to_string()),
+                message_type: vec![
+                    DescriptorProto {
+                        name: Some("MapEntry".to_string()),
+                        field: vec![
+                            FieldDescriptorProto {
+                                name: Some("key".to_string()),
+                                number: Some(1),
+                                label: Some(Label::Optional.into()),
+                                r#type: Some(key_type.into()),
+                                ..Default::default()
+                            },
+                            FieldDescriptorProto {
+                                name: Some("value".to_string()),
+                                number: Some(2),
+                                label: Some(Label::Optional.into()),
+                                r#type: Some(Type::Int32.into()),
+                                ..Default::default()
+                            },
+                        ],
+                        options: Some(prost_reflect::prost_types::MessageOptions {
+                            map_entry: Some(true),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    DescriptorProto {
+                        name: Some("MessageWithMap".to_string()),
+                        field: vec![FieldDescriptorProto {
+                            name: Some("my_map".to_string()),
+                            number: Some(1),
+                            label: Some(Label::Repeated.into()),
+                            r#type: Some(Type::Message.into()),
+                            type_name: Some(".test.MapEntry".to_string()),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            };
+
+            let pool = create_pool_with_message(file_descriptor);
+            let message_descriptor = pool.get_message_by_name("test.MessageWithMap").unwrap();
+
+            let mut message = DynamicMessage::new(message_descriptor.clone());
+            message.set_field_by_name(
+                "my_map",
+                Value::Map(HashMap::from([
+                    (first_key.clone(), Value::I32(100)),
+                    (second_key.clone(), Value::I32(200)),
+                ])),
+            );
+            // A second row checks that offsets advance past the first row's entries.
+            let mut second_message = DynamicMessage::new(message_descriptor.clone());
+            second_message.set_field_by_name(
+                "my_map",
+                Value::Map(HashMap::from([(first_key.clone(), Value::I32(300))])),
+            );
+
+            let record_batch =
+                messages_to_record_batch(&[message, second_message], &message_descriptor);
+            let map_array = record_batch
+                .column_by_name("my_map")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<arrow::array::MapArray>()
+                .unwrap();
+            assert_eq!(map_array.value_length(0), 2, "{key_type:?}");
+            assert_eq!(map_array.value_length(1), 1, "{key_type:?}");
+
+            let array_data = record_batch_to_array(&record_batch, &message_descriptor);
+            let binary_array = BinaryArray::from(array_data);
+            let decoded =
+                DynamicMessage::decode(message_descriptor.clone(), binary_array.value(0)).unwrap();
+            let decoded_field = decoded.get_field_by_name("my_map").unwrap();
+            let decoded_map = decoded_field.as_map().unwrap();
+            assert_eq!(decoded_map.len(), 2, "{key_type:?}");
+            assert_eq!(decoded_map[&first_key].as_i32(), Some(100), "{key_type:?}");
+            assert_eq!(decoded_map[&second_key].as_i32(), Some(200), "{key_type:?}");
+        }
+    }
+
+    #[test]
     fn test_map_value_name_config() {
         use arrow_schema::DataType;
         use std::collections::HashMap;
